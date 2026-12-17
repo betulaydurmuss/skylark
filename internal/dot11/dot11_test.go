@@ -230,3 +230,40 @@ func TestElements(t *testing.T) {
 		t.Fatal(s.Cipher())
 	}
 }
+
+func TestSecurity(t *testing.T) {
+	sec := func(cap uint16, els ...[]byte) Security {
+		var b []byte
+		for _, e := range els {
+			b = append(b, e...)
+		}
+		return SecurityOf(cap, ParseElements(b))
+	}
+	cases := []struct {
+		s     Security
+		label string
+		pmf   string
+	}{
+		{sec(CapESS), "Open", "none"},
+		{sec(CapESS | CapPrivacy), "WEP", "none"},
+		{sec(CapESS|CapPrivacy, WPAElement()), "WPA-PSK", "none"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{4}, []uint8{1}, false, false))), "WPA2-EAP", "none"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{4}, []uint8{8}, true, true))), "WPA3-SAE", "required"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{4}, []uint8{2, 8}, true, false))), "WPA2/WPA3-SAE", "capable"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{4}, []uint8{18}, true, true))), "OWE", "required"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{4}, []uint8{5}, true, true))), "WPA3-EAP", "required"},
+		{sec(CapPrivacy, RSNElement(NewRSN([]uint8{9}, []uint8{12}, true, false))), "WPA3-EAP", "capable"},
+	}
+	for i, c := range cases {
+		if c.s.Label() != c.label || c.s.PMF != c.pmf {
+			t.Errorf("%d: %s %s, want %s %s", i, c.s.Label(), c.s.PMF, c.label, c.pmf)
+		}
+	}
+	mixed := sec(CapPrivacy, RSNElement(NewRSN([]uint8{2, 4}, []uint8{2}, false, false)), WPAElement())
+	if mixed.Label() != "WPA2-PSK" || !mixed.HasTKIP() || !slices.Equal(mixed.Ciphers, []string{"TKIP", "CCMP"}) {
+		t.Fatalf("%+v", mixed)
+	}
+	if cases[0].s.Rank() >= cases[1].s.Rank() || cases[3].s.Rank() >= cases[5].s.Rank() || cases[5].s.Rank() >= cases[4].s.Rank() {
+		t.Fatal("ranks")
+	}
+}
