@@ -425,3 +425,28 @@ func TestAuthFloodAndKarma(t *testing.T) {
 		t.Fatalf("%+v", n)
 	}
 }
+
+func TestProbeLeakAndMalformed(t *testing.T) {
+	x := newAir(t, nil)
+	sta := dot11.MAC{0x02, 0, 0x5e, 0, 0x53, 0x40}
+	for _, name := range []string{"", "HomeNet", "Hotel Lobby", "HomeNet"} {
+		x.send(0, 2412, -60, dot11.MgmtFrame(dot11.ProbeReq, dot11.Broadcast, sta, dot11.Broadcast, 1, dot11.SSIDElement(name)))
+	}
+	f := has(t, x.a.Findings(), "probe-leak", sta.String())
+	if f.Count != 2 || f.Detail != `asked for 2 networks by name: "HomeNet", "Hotel Lobby"` {
+		t.Fatalf("%+v", f)
+	}
+	c, _ := x.a.Client(sta)
+	if !c.Random || c.Frames != 4 || len(c.Probes) != 2 {
+		t.Fatalf("%+v", c)
+	}
+	bad := mac(0x50)
+	x.send(time.Second, 2412, -60, dot11.MgmtFrame(dot11.Auth, mac(1), bad, mac(1), 1, []byte{0}))
+	x.send(time.Second, 2412, -60, dot11.MgmtFrame(dot11.ProbeReq, dot11.Broadcast, bad, dot11.Broadcast, 1, []byte{0, 9, 'x'}))
+	if f := has(t, x.a.Findings(), "malformed", bad.String()); f.Count != 2 || !strings.Contains(f.Detail, "runs past") {
+		t.Fatalf("%+v", f)
+	}
+	if x.a.Summary().Malformed != 2 {
+		t.Fatal("malformed count")
+	}
+}
