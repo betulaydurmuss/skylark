@@ -51,7 +51,7 @@ const COLOR = { bad: 'arc bad', warn: 'arc warn', info: 'arc', '': 'arc' };
  * opts.tip(e, net) and opts.open(net) handle hover and click.
  */
 export function spectrum(networks, channels, opts) {
-  const bands = [...new Set([...networks.map((n) => n.band), ...channels.map((c) => c.band)])];
+  const bands = ['2.4', '5', '6'].filter((b) => networks.some((n) => n.band === b) || channels.some((c) => c.band === b));
   const W = 1000;
   const H = 168;
   const BAR = 34;
