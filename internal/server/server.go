@@ -20,6 +20,7 @@ import (
 	"github.com/betulaydurmuss/skylark/internal/air"
 	"github.com/betulaydurmuss/skylark/internal/capture"
 	"github.com/betulaydurmuss/skylark/internal/dot11"
+	"github.com/betulaydurmuss/skylark/internal/report"
 )
 
 // Meta describes the running instance to the panel.
@@ -77,6 +78,7 @@ func New(opt Options) *Server {
 	s.mux.Handle("GET /api/captures/{id}/networks/{bssid}", s.guard(s.network))
 	s.mux.Handle("GET /api/captures/{id}/clients", s.guard(s.clients))
 	s.mux.Handle("GET /api/captures/{id}/clients/{mac}", s.guard(s.client))
+	s.mux.Handle("GET /api/captures/{id}/report", s.guard(s.report))
 	s.mux.Handle("GET /api/stream", s.guard(s.stream))
 	s.mux.Handle("GET /", uiHandler())
 	return s
@@ -201,6 +203,40 @@ func (s *Server) client(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ClientDetail{Client: cl, FindingList: findingsAbout(c, cl.MAC.String())})
+}
+
+func (s *Server) report(w http.ResponseWriter, r *http.Request) {
+	c := s.capture(w, r)
+	if c == nil {
+		return
+	}
+	format := r.URL.Query().Get("format")
+	ext, ctype := "md", "text/markdown; charset=utf-8"
+	switch format {
+	case report.JSON:
+		ext, ctype = "json", "application/json"
+	case report.Table:
+		ext, ctype = "txt", "text/plain; charset=utf-8"
+	case report.Markdown, "":
+		format = report.Markdown
+	default:
+		writeError(w, http.StatusBadRequest, "format: want markdown, json or table")
+		return
+	}
+	var buf bytes.Buffer
+	v := c.View()
+	pol := ""
+	if p := s.opt.Set.Policy(); p != nil {
+		pol = p.Source
+	}
+	if err := report.Audit(&buf, v, pol, report.Options{Format: format}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	name := strings.TrimSuffix(safeName(v.Info.Name), path.Ext(v.Info.Name))
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="skylark-%s.%s"`, name, ext))
+	_, _ = w.Write(buf.Bytes())
 }
 
 // safeName keeps a file name to letters, digits, dot, dash and underscore.
