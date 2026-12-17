@@ -79,6 +79,7 @@ func New(opt Options) *Server {
 	s.mux.Handle("GET /api/captures/{id}/networks/{bssid}", s.guard(s.network))
 	s.mux.Handle("GET /api/captures/{id}/clients", s.guard(s.clients))
 	s.mux.Handle("GET /api/captures/{id}/clients/{mac}", s.guard(s.client))
+	s.mux.Handle("GET /api/captures/{id}/learn", s.guard(s.learn))
 	s.mux.Handle("GET /api/captures/{id}/report", s.guard(s.report))
 	s.mux.Handle("GET /api/policy", s.guard(s.policy))
 	s.mux.Handle("POST /api/policy/check", s.guard(s.checkPolicy))
@@ -209,6 +210,23 @@ func (s *Server) client(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ClientDetail{Client: cl, FindingList: findingsAbout(c, cl.MAC.String())})
+}
+
+// Draft is a policy learned from a capture.
+type Draft struct {
+	Text    string     `json:"text"`
+	Skipped []air.Skip `json:"skipped"`
+}
+
+func (s *Server) learn(w http.ResponseWriter, r *http.Request) {
+	c := s.capture(w, r)
+	if c == nil {
+		return
+	}
+	d := c.Learn()
+	var b strings.Builder
+	_ = policy.Format(&b, d.Policy, "Learned by skylark from "+c.Info().Name+".\nIt names every network heard: keep only your own.")
+	writeJSON(w, http.StatusOK, Draft{Text: b.String(), Skipped: d.Skipped})
 }
 
 // PolicyView is the policy in force, structured and as text.
