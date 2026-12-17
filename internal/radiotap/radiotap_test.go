@@ -1,6 +1,8 @@
 package radiotap
 
 import (
+	"encoding/binary"
+	"errors"
 	"testing"
 )
 
@@ -45,5 +47,58 @@ func TestMCSAndVHT(t *testing.T) {
 	}
 	if (Header{}).RateMbps() != 0 {
 		t.Fatal("rate without a rate field")
+	}
+}
+
+// TestNamespaces builds a header the way multi-antenna cards write it: a
+// second radiotap namespace with per-antenna signals and a vendor
+// namespace whose data is skipped.
+func TestNamespaces(t *testing.T) {
+	words := []uint32{
+		1<<Flags | 1<<Rate | 1<<Channel | 1<<Signal | 1<<nsRadiotap | 1<<ext,
+		1<<Signal | 1<<Antenna | 1<<nsVendor | 1<<ext,
+		1 << 0,
+	}
+	b := make([]byte, 16, 36)
+	for i, w := range words {
+		binary.LittleEndian.PutUint32(b[4+4*i:], w)
+	}
+	b = append(b, FlagBadFCS, 2)             // flags, rate at 16 and 17
+	b = append(b, 0x6c, 0x09, 0xa0, 0x00)    // channel 2412 at 18
+	b = append(b, 0xd8)                      // signal -40 at 22
+	b = append(b, 0xd6, 2)                   // antenna 2: signal -42 at 23, antenna at 24
+	b = append(b, 0)                         // pad to 26
+	b = append(b, 0x00, 0x11, 0x22, 0, 4, 0) // vendor namespace: OUI, sub, skip 4
+	b = append(b, 9, 9, 9, 9)                // vendor data
+	binary.LittleEndian.PutUint16(b[2:], uint16(len(b)))
+	h, err := Parse(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Signal != -40 || h.Freq != 2412 || h.Rate != 2 || h.Antenna != 2 || !h.BadFCS() || h.Partial || h.Length != 36 {
+		t.Fatalf("%+v", h)
+	}
+}
+
+func TestPartialAndErrors(t *testing.T) {
+	// A field past the known ones stops the parse but keeps what came first.
+	b := Build(Header{Rate: 2})
+	binary.LittleEndian.PutUint32(b[4:], binary.LittleEndian.Uint32(b[4:])|1<<28)
+	h, err := Parse(b)
+	if err != nil || !h.Partial || h.Rate != 2 {
+		t.Fatal(h, err)
+	}
+	for name, c := range map[string][]byte{
+		"short":     {0, 0, 8},
+		"long":      {0, 0, 40, 0, 0, 0, 0, 0},
+		"no end":    {0, 0, 8, 0, 0, 0, 0, 0x80},
+		"field cut": {0, 0, 8, 0, 1, 0, 0, 0},
+	} {
+		if _, err := Parse(c); !errors.Is(err, ErrShort) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := Parse([]byte{1, 0, 8, 0, 0, 0, 0, 0}); !errors.Is(err, ErrVersion) {
+		t.Fatal(err)
 	}
 }
