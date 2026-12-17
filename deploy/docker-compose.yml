@@ -6,7 +6,7 @@ services:
     build:
       context: ..
     image: skylark:local
-    command: ["serve", "-addr", "0.0.0.0:8763", "-listen-any", "-max-upload", "0", "-policy", ./captures/site.policy", "/captures/*.pcap*"]
+    command: ["serve", "-addr", "0.0.0.0:8763", "-listen-any", "-max-upload", "0", "-policy", "/captures/site.policy", "/captures/*.pcap*"]
     environment:
       SKYLARK_TOKEN: ${SKYLARK_TOKEN:-change-me}
     volumes:
