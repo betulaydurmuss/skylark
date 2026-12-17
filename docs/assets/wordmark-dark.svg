@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="96" viewBox="0 0 460 96">
+  <path d="M14 70 C24 30, 64 30, 74 70" fill="none" stroke="#38bdf8" stroke-width="6" stroke-linecap="round"/>
+  <path d="M30 70 C36 52, 52 52, 58 70" fill="none" stroke="#e2e8f0" stroke-width="6" stroke-linecap="round"/>
+  <text x="96" y="60" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="44" font-weight="600" letter-spacing="-0.5" fill="#f8fafc">skylark</text>
+  <text x="98" y="84" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif" font-size="14" letter-spacing="0.3" fill="#94a3b8">what is on the air, and who is lying on it</text>
+</svg>
