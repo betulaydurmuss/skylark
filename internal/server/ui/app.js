@@ -315,7 +315,7 @@ async function networkPage(bssid) {
         ['Signal', n.signal.n ? `${Math.round(n.signal.avg)} dBm (${n.signal.min} to ${n.signal.max})` : '–'],
         ['Beacon interval', `${n.interval} TU`], ['Country', n.country || '–'],
         ['Heard', `${clock(n.first)} to ${clock(n.last)}`],
-        ['Frames', `${num(n.beacons)} beacons, ${num(n.probeResps)} probe responses, ${num(n.data)} data`],
+        ['Frames', `${plural(n.beacons, 'beacon')}, ${plural(n.probeResps, 'probe response')}, ${num(n.data)} data`],
       ])),
       h('section', {}, h('h2', {}, 'Security'), facts([
         ['Level', security(sec)], ['Ciphers', (sec.ciphers || []).join(', ') || '–'], ['Key management', (sec.akms || []).join(', ') || '–'],
