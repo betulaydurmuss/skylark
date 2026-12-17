@@ -2,6 +2,7 @@ package air
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,5 +183,32 @@ func TestSecurityFindings(t *testing.T) {
 	}
 	if fs[0].Level != Bad || x.a.Summary().Hidden != 1 {
 		t.Fatal(codes(fs))
+	}
+}
+
+func TestHiddenRevealed(t *testing.T) {
+	x := newAir(t, nil)
+	ap := mac(4)
+	x.send(0, 5200, -60, beacon(ap, 1, dot11.HiddenSSID(6), wpa2(true)))
+	x.send(time.Second, 5200, -60, dot11.MgmtFrame(dot11.AssocReq, ap, mac(0x21), ap, 2, dot11.AssocReqBody(dot11.CapESS, 10, dot11.SSIDElement("Vault"))))
+	x.send(2*time.Second, 5200, -60, beacon(ap, 2_000_001, dot11.HiddenSSID(6), wpa2(true)))
+	n, _ := x.a.Network(ap)
+	if n.SSID != "Vault" || !n.Hidden || !n.Revealed || n.Clients != 1 {
+		t.Fatalf("%+v", n)
+	}
+	fs := x.a.Findings()
+	has(t, fs, "hidden-revealed", ap.String())
+	if f := has(t, fs, "hidden-ssid", ap.String()); !strings.Contains(f.Detail, `"Vault"`) {
+		t.Fatal(f.Detail)
+	}
+	if x.a.Summary().Hidden != 0 {
+		t.Fatal("revealed network counted as hidden")
+	}
+
+	y := newAir(t, nil)
+	y.send(0, 5200, -60, beacon(ap, 1, dot11.SSIDElement(""), wpa2(true)))
+	y.send(0, 5200, -60, dot11.MgmtFrame(dot11.ProbeResp, mac(0x21), ap, ap, 2, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Vault"))))
+	if n, _ := y.a.Network(ap); n.SSID != "Vault" || n.ProbeResps != 1 || n.Security.Label() != "WPA2-PSK" {
+		t.Fatalf("%+v", n)
 	}
 }

@@ -446,9 +446,18 @@ func (a *Auditor) beacon(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 		a.tick(ts, tlBeacon)
 		n.Signal.add(f)
 		hidden := !e.HasSSID || e.Hidden
-		n.Hidden = hidden
-		if !hidden {
-			n.SSID = e.SSID
+		switch {
+		case !hidden:
+			n.SSID, n.Hidden = e.SSID, false
+		case n.SSID != "":
+			// The name is already known, from a probe response or an
+			// earlier beacon.
+			if !n.Revealed {
+				a.reveal(n, n.SSID, "an earlier frame", ts)
+			}
+			n.Hidden = true
+		default:
+			n.Hidden = true
 		}
 	} else {
 		n.ProbeResps++
