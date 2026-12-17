@@ -11,6 +11,7 @@ import (
 
 	"github.com/betulaydurmuss/skylark/internal/air"
 	"github.com/betulaydurmuss/skylark/internal/capture"
+	"github.com/betulaydurmuss/skylark/internal/demo"
 	"github.com/betulaydurmuss/skylark/internal/dot11"
 	"github.com/betulaydurmuss/skylark/internal/policy"
 	"github.com/betulaydurmuss/skylark/internal/report"
@@ -23,6 +24,7 @@ func init() {
 	register(command{"clients", "list the stations heard", clientsCmd})
 	register(command{"channels", "list the channels heard, how busy and how noisy", channelsCmd})
 	register(command{"learn", "write a policy from a capture of the office's own air", learnCmd})
+	register(command{"policy", "check a policy file or print an example", policyCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -282,4 +284,26 @@ func learnCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "wrote a policy with %d networks and %d access points to %s\n", len(p.Networks), len(p.APs), *out)
 	return err
+}
+
+func policyCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("policy", stderr, "")
+	check := fs.String("check", "", "check a policy file and print it as skylark reads it")
+	example := fs.Bool("example", false, "print the policy of the demo capture as an example")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch {
+	case *check != "":
+		p, err := loadPolicy(*check)
+		if err != nil {
+			return err
+		}
+		return policy.Format(stdout, p, fmt.Sprintf("%s: %d networks, %d access points.", p.Source, len(p.Networks), len(p.APs)))
+	case *example:
+		_, err := io.WriteString(stdout, demo.Policy)
+		return err
+	}
+	fs.Usage()
+	return errUsage
 }
