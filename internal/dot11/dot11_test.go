@@ -198,3 +198,35 @@ func TestManagementBodies(t *testing.T) {
 		t.Fatal("data read as management")
 	}
 }
+
+func TestElements(t *testing.T) {
+	e := ParseElements(append(HiddenSSID(8), VHTOpElement(1, 42)...))
+	if !e.Hidden || e.SSID != "" || !e.VHT || e.Width() != 80 || !slices.Equal(e.Standards("5"), []string{"a", "ac"}) {
+		t.Fatalf("%+v", e)
+	}
+	if e := ParseElements(append(VHTOpElement(2, 50), HECapElement()...)); e.Width() != 160 || !e.HE {
+		t.Fatalf("%+v", e)
+	}
+	if e := ParseElements([]byte{0, 5, 'a'}); !e.Bad {
+		t.Fatal("overrun not seen")
+	}
+	if e := ParseElements([]byte{0, 1, 'a', 7}); !e.Bad || e.SSID != "a" {
+		t.Fatal("trailing byte not seen")
+	}
+	if e := ParseElements(Element(IERSN, []byte{1, 0, 0, 0x0f, 0xac, 4, 5, 0})); !e.Bad || e.RSN != nil {
+		t.Fatal("bad RSN accepted")
+	}
+	if e := ParseElements(append(SSIDElement("first"), SSIDElement("second")...)); e.SSID != "first" {
+		t.Fatal(e.SSID)
+	}
+	// A minimal RSN element defaults to CCMP.
+	if e := ParseElements(Element(IERSN, []byte{1, 0})); e.RSN == nil || e.RSN.Group.Cipher() != "CCMP" {
+		t.Fatalf("%+v", e.RSN)
+	}
+	if e := ParseElements(WPSElement(false)); !e.WPS || e.WPSConfigured {
+		t.Fatalf("%+v", e)
+	}
+	if s := (Suite{[3]byte{1, 2, 3}, 7}); s.Cipher() != "01-02-03:7" || s.AKM() != "01-02-03:7" {
+		t.Fatal(s.Cipher())
+	}
+}
