@@ -344,3 +344,26 @@ ap 00:00:5e:00:53:02 ssid "Corp Wi-Fi" channel 36
 		t.Fatal(f.Detail)
 	}
 }
+
+func TestClone(t *testing.T) {
+	x := newAir(t, nil)
+	ap := mac(1)
+	// Two radios: one with its own timer, one far ahead, on two channels.
+	for i := range 10 {
+		at := time.Duration(i) * 100 * time.Millisecond
+		tsf, ch := uint64(at.Microseconds()), uint8(1)
+		if i%2 == 1 {
+			tsf, ch = tsf+9_000_000_000, 6
+		}
+		x.send(at, 2412, -50, beacon(ap, tsf, dot11.SSIDElement("Corp Wi-Fi"), dot11.DSElement(ch), wpa2(true)))
+	}
+	if f := has(t, x.a.Findings(), "bssid-clone", ap.String()); !strings.Contains(f.Detail, "jumped 9 times and its channel changed 9 times") {
+		t.Fatal(f.Detail)
+	}
+	// One restart is not a clone.
+	y := newAir(t, nil)
+	y.beacons(0, time.Second, 2412, ap, dot11.SSIDElement("Corp Wi-Fi"))
+	y.send(5*time.Second, 2412, -50, beacon(ap, 10, dot11.SSIDElement("Corp Wi-Fi")))
+	y.beacons(6*time.Second, time.Second, 2412, ap, dot11.SSIDElement("Corp Wi-Fi"))
+	hasNot(t, y.a.Findings(), "bssid-clone")
+}

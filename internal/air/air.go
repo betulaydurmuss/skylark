@@ -461,6 +461,7 @@ func (a *Auditor) beacon(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 		default:
 			n.Hidden = true
 		}
+		a.clone(n, m, ts)
 	} else {
 		n.ProbeResps++
 		if n.Beacons == 0 {
@@ -500,6 +501,34 @@ func (a *Auditor) beacon(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 	}
 	n.Channel, n.Band = ch, band
 	n.Standards = e.Standards(band)
+}
+
+// clone counts the signs of two radios beaconing as one BSSID: a timer
+// that jumps instead of running on, and a channel that flips back and
+// forth.
+func (a *Auditor) clone(n *Network, m dot11.Mgmt, ts time.Time) {
+	jumped := false
+	if !n.tsfAt.IsZero() {
+		want := int64(n.tsf) + ts.Sub(n.tsfAt).Microseconds() //nolint:gosec // a timer in µs fits
+		diff := int64(m.TSF) - want                           //nolint:gosec // a timer in µs fits
+		if diff > 500_000 || diff < -500_000 {
+			n.jumps++
+			jumped = true
+		}
+	}
+	n.tsf, n.tsfAt = m.TSF, ts
+	ch := m.Elements.Channel
+	if ch != 0 && n.lastCh != 0 && ch != n.lastCh {
+		n.switches++
+		jumped = true
+	}
+	if ch != 0 {
+		n.lastCh = ch
+	}
+	if jumped && (n.jumps >= a.opts.CloneJumps || n.switches >= a.opts.CloneJumps) {
+		a.raise("bssid-clone", KindNetwork, n.BSSID.String(), n.Name(),
+			fmt.Sprintf("its beacon timer jumped %s and its channel changed %s", plural(n.jumps, "time"), plural(n.switches, "time")), ts, 1)
+	}
 }
 
 func (a *Auditor) reveal(n *Network, ssid, how string, ts time.Time) {
