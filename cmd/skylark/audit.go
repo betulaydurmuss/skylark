@@ -25,6 +25,7 @@ func init() {
 	register(command{"channels", "list the channels heard, how busy and how noisy", channelsCmd})
 	register(command{"learn", "write a policy from a capture of the office's own air", learnCmd})
 	register(command{"policy", "check a policy file or print an example", policyCmd})
+	register(command{"checks", "list the findings skylark can raise", checksCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -306,4 +307,13 @@ func policyCmd(args []string, stdout, stderr io.Writer) error {
 	}
 	fs.Usage()
 	return errUsage
+}
+
+func checksCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("checks", stderr, "")
+	format := fs.String("format", "table", "output: table, json or markdown")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return report.Checks(stdout, *format)
 }
