@@ -266,3 +266,17 @@ func TestBroadcastDeauth(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 }
+
+func TestEvilTwinWithoutPolicy(t *testing.T) {
+	x := newAir(t, nil)
+	x.beacons(0, time.Second, 2412, mac(1), dot11.SSIDElement("Corp Wi-Fi"), wpa2(true))
+	x.send(time.Second, 2437, -35, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(0x66), mac(0x66), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Corp Wi-Fi"))))
+	fs := x.a.Findings()
+	f := has(t, fs, "evil-twin", mac(0x66).String())
+	if !strings.Contains(f.Detail, "as Open") || !strings.Contains(f.Detail, mac(1).String()) {
+		t.Fatal(f.Detail)
+	}
+	if fs[0].Code != "evil-twin" {
+		t.Fatal(codes(fs))
+	}
+}
