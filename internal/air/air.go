@@ -837,3 +837,39 @@ func (a *Auditor) Summary() Summary {
 	}
 	return s
 }
+
+// Bin is one slice of the capture's time line.
+type Bin struct {
+	Start   time.Time `json:"start"`
+	Deauth  int       `json:"deauth"`
+	Auth    int       `json:"auth"`
+	Beacons int       `json:"beacons"`
+}
+
+// Timeline splits the capture into bins of whole seconds and counts the
+// unprotected deauthentications, authentication requests and beacons in
+// each.
+func (a *Auditor) Timeline(bins int) []Bin {
+	s := a.sum
+	if s.Start.IsZero() || bins < 1 {
+		return []Bin{}
+	}
+	first, last := s.Start.Unix(), s.End.Unix()
+	secs := last - first + 1
+	width := max(1, (secs+int64(bins)-1)/int64(bins))
+	n := int((secs + width - 1) / width)
+	out := make([]Bin, n)
+	for i := range out {
+		out[i].Start = time.Unix(first+int64(i)*width, 0).UTC()
+	}
+	for sec, c := range a.seconds {
+		i := (sec - first) / width
+		if i < 0 || int(i) >= n {
+			continue
+		}
+		out[i].Deauth += c[tlDeauth]
+		out[i].Auth += c[tlAuth]
+		out[i].Beacons += c[tlBeacon]
+	}
+	return out
+}
