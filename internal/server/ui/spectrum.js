@@ -104,7 +104,7 @@ export function spectrum(networks, channels, opts) {
     const chans = channels.filter((c) => c.band === band);
     const bars = chans.map((c) => {
       const f = BANDS[band].freq(c.number);
-      const bw = x(f + 2) - x(f - 2);
+      const bw = Math.max(5, Math.min(26, x(f + 2) - x(f - 2)));
       const hgt = Math.max(1.5, (Math.min(100, c.utilization) / 100) * (BAR - 6));
       return s('g', { onmousemove: (e) => opts.chanTip(e, c), onmouseleave: opts.hide },
         s('rect', { x: x(f) - bw / 2, y: 2, width: bw, height: BAR - 6, class: 'bar-bg' }),
