@@ -253,6 +253,92 @@ func Networks(w io.Writer, ns []air.Network, all bool, format string) error {
 	return flush(w, &b, table(&b, format == Markdown, networkHead, networkRows(keep)))
 }
 
+// Network writes one access point in full, with its clients and the
+// findings about it.
+func Network(w io.Writer, n air.Network, clients []air.Client, fs []air.Finding, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	mine := []air.Finding{}
+	for _, f := range fs {
+		if f.Subject == n.BSSID.String() {
+			mine = append(mine, f)
+		}
+	}
+	if clients == nil {
+		clients = []air.Client{}
+	}
+	if format == JSON {
+		return writeJSON(w, struct {
+			air.Network
+			ClientList  []air.Client  `json:"clientList"`
+			FindingList []air.Finding `json:"findingList"`
+		}{n, clients, mine})
+	}
+	md := format == Markdown
+	var b strings.Builder
+	head := func(s string) {
+		if md {
+			fmt.Fprintf(&b, "\n## %s\n\n", s)
+		} else {
+			fmt.Fprintf(&b, "\n%s\n", strings.ToUpper(s))
+		}
+	}
+	title := n.Name() + " " + n.BSSID.String()
+	if md {
+		fmt.Fprintf(&b, "# %s\n\n", mdEscape(title))
+	} else {
+		fmt.Fprintf(&b, "%s\n", title)
+	}
+	fmt.Fprintf(&b, "%s, %s and %s, first %s, last %s\n", plural(n.Beacons, "beacon"), plural(n.ProbeResps, "probe response"), plural(n.Data, "data frame"), clock(n.First), clock(n.Last))
+	rows := [][]string{
+		{"band", n.Band + " GHz"},
+		{"channel", fmt.Sprintf("%d, %d MHz wide", n.Channel, n.Width)},
+		{"security", n.Security.Label()},
+		{"ciphers", orDash(strings.Join(n.Security.Ciphers, ", "))},
+		{"key management", orDash(strings.Join(n.Security.AKMs, ", "))},
+		{"frame protection", n.Security.PMF},
+		{"standards", orDash(strings.Join(n.Standards, ", "))},
+		{"beacon interval", fmt.Sprintf("%d TU", n.Interval)},
+		{"signal", signal(n.Signal)},
+		{"country", orDash(n.Country)},
+		{"WPS", yes(n.WPS)},
+		{"hidden", hidden(n)},
+		{"policy", orDash(n.Policy)},
+	}
+	if len(n.Answered) > 0 {
+		rows = append(rows, []string{"answered as", strings.Join(n.Answered, ", ")})
+	}
+	head("Settings")
+	if err := table(&b, md, []string{"Field", "Value"}, rows); err != nil {
+		return err
+	}
+	head("Clients")
+	if len(clients) == 0 {
+		b.WriteString("None.\n")
+	} else if err := table(&b, md, clientHead, clientRows(clients)); err != nil {
+		return err
+	}
+	head("Findings")
+	if len(mine) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, f := range mine {
+		fmt.Fprintf(&b, "- %s %s (%dx, last %s): %s\n", f.Level, f.Code, f.Count, clock(f.Last), mdOr(md, f.Detail))
+	}
+	return flush(w, &b, nil)
+}
+
+func hidden(n air.Network) string {
+	switch {
+	case n.Hidden && n.Revealed:
+		return "yes, name revealed"
+	case n.Hidden:
+		return "yes"
+	}
+	return "no"
+}
+
 var clientHead = []string{"MAC", "Random", "Network", "BSSID", "Signal", "Frames", "Deauths", "Probes", "Worst"}
 
 func clientRows(cs []air.Client) [][]string {
@@ -299,6 +385,13 @@ func yes(b bool) string {
 func orDash(s string) string {
 	if s == "" {
 		return "-"
+	}
+	return s
+}
+
+func mdOr(md bool, s string) string {
+	if md {
+		return mdEscape(s)
 	}
 	return s
 }
