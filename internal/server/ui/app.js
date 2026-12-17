@@ -125,7 +125,7 @@ function noCapture() {
     h('p', {}, h('a', { class: 'btn', href: '#/captures' }, 'Go to Captures')));
 }
 
-const LEVEL = { bad: 'attack', warn: 'warning', info: 'note' };
+const LEVEL = { bad: 'serious', warn: 'warning', info: 'note' };
 
 function level(lv) {
   return h('span', { class: `lv ${lv || 'none'}` }, LEVEL[lv] || 'ok');
