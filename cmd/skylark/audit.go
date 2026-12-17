@@ -22,6 +22,7 @@ func init() {
 	register(command{"network", "show one access point, its clients and findings", networkCmd})
 	register(command{"clients", "list the stations heard", clientsCmd})
 	register(command{"channels", "list the channels heard, how busy and how noisy", channelsCmd})
+	register(command{"learn", "write a policy from a capture of the office's own air", learnCmd})
 }
 
 // loadPolicy reads the policy file named, or returns nil for none.
@@ -236,4 +237,49 @@ func channelsCmd(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "skylark: no channel information: the capture has no radiotap header")
 	}
 	return report.Channels(stdout, chs, *format)
+}
+
+func learnCmd(args []string, stdout, stderr io.Writer) error {
+	fs := newFlags("learn", stderr, "capture.pcap[ng]...")
+	out := fs.String("o", "", "write the policy to this file instead of standard output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		fs.Usage()
+		return errUsage
+	}
+	names, err := expand(fs.Args())
+	if err != nil {
+		return err
+	}
+	c, err := load(context.Background(), names, air.DefaultOptions(), os.Stdin)
+	if err != nil {
+		return err
+	}
+	d := c.Learn()
+	for _, s := range d.Skipped {
+		name := s.SSID
+		if name == "" {
+			name = "(hidden)"
+		}
+		fmt.Fprintf(stderr, "skylark: left out %s %q: %s\n", s.BSSID, name, s.Reason)
+	}
+	p := d.Policy
+	if len(p.Networks) == 0 {
+		return errors.New("no access point to trust in this capture: nothing to learn")
+	}
+	comment := "Learned by skylark from " + c.Info().Name + ".\nIt names every network heard, the neighbours' too: keep only your own."
+	if *out == "" {
+		return policy.Format(stdout, p, comment)
+	}
+	var b strings.Builder
+	if err := policy.Format(&b, p, comment); err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "wrote a policy with %d networks and %d access points to %s\n", len(p.Networks), len(p.APs), *out)
+	return err
 }
