@@ -275,3 +275,37 @@ func (h Header) RateMbps() float64 {
 	}
 	return 0
 }
+
+// ChannelOf turns a frequency in MHz into an 802.11 channel number and its
+// band: "2.4", "5" or "6" GHz. It returns 0 for a frequency outside them.
+func ChannelOf(freq uint16) (int, string) {
+	f := int(freq)
+	switch {
+	case f == 2484:
+		return 14, "2.4"
+	case f >= 2412 && f <= 2472:
+		return (f - 2407) / 5, "2.4"
+	case f >= 5955 && f <= 7115:
+		return (f - 5950) / 5, "6"
+	case f >= 5160 && f <= 5885:
+		return (f - 5000) / 5, "5"
+	}
+	return 0, ""
+}
+
+// FreqOf is the centre frequency of a channel in a band.
+func FreqOf(channel int, band string) uint16 {
+	var f int
+	switch band {
+	case "2.4":
+		if channel == 14 {
+			return 2484
+		}
+		f = 2407 + 5*channel
+	case "5":
+		f = 5000 + 5*channel
+	case "6":
+		f = 5950 + 5*channel
+	}
+	return uint16(f) //nolint:gosec // a few thousand
+}

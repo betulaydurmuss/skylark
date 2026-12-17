@@ -102,3 +102,20 @@ func TestPartialAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestChannels(t *testing.T) {
+	cases := []struct {
+		freq uint16
+		ch   int
+		band string
+	}{{2412, 1, "2.4"}, {2437, 6, "2.4"}, {2472, 13, "2.4"}, {2484, 14, "2.4"}, {5180, 36, "5"}, {5825, 165, "5"}, {5955, 1, "6"}, {6115, 33, "6"}, {900, 0, ""}}
+	for _, c := range cases {
+		ch, band := ChannelOf(c.freq)
+		if ch != c.ch || band != c.band {
+			t.Errorf("%d: %d %s", c.freq, ch, band)
+		}
+		if c.ch != 0 && FreqOf(ch, band) != c.freq {
+			t.Errorf("back %d: %d", c.freq, FreqOf(ch, band))
+		}
+	}
+}
