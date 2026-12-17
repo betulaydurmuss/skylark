@@ -412,6 +412,8 @@ func (a *Auditor) mgmt(f dot11.Frame, ts time.Time) {
 				a.join(c, f.Addr2)
 			}
 		}
+	case dot11.Auth:
+		a.auth(f, m, ts)
 	case dot11.Deauth, dot11.Disassoc:
 		a.deauth(f, m, ts)
 	}
@@ -496,6 +498,7 @@ func (a *Auditor) beacon(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 			n.Signal.add(f)
 		}
 		if e.SSID != "" {
+			a.answered(n, e.SSID, ts)
 			switch {
 			case n.Hidden && !n.Revealed:
 				a.reveal(n, e.SSID, "a probe response", ts)
@@ -556,6 +559,20 @@ func (a *Auditor) clone(n *Network, m dot11.Mgmt, ts time.Time) {
 	if jumped && (n.jumps >= a.opts.CloneJumps || n.switches >= a.opts.CloneJumps) {
 		a.raise("bssid-clone", KindNetwork, n.BSSID.String(), n.Name(),
 			fmt.Sprintf("its beacon timer jumped %s and its channel changed %s", plural(n.jumps, "time"), plural(n.switches, "time")), ts, 1)
+	}
+}
+
+// answered notes a name a BSSID answered a probe request with. Once it
+// has answered as KarmaSSIDs networks, every answer counts towards the
+// karma finding.
+func (a *Auditor) answered(n *Network, ssid string, ts time.Time) {
+	detail := ""
+	if !slices.Contains(n.Answered, ssid) && len(n.Answered) < 64 {
+		n.Answered = append(n.Answered, ssid)
+		detail = fmt.Sprintf("answered probe requests as %d networks: %s", len(n.Answered), list(n.Answered, 6))
+	}
+	if len(n.Answered) >= a.opts.KarmaSSIDs {
+		a.raise("karma", KindNetwork, n.BSSID.String(), n.Name(), detail, ts, 1)
 	}
 }
 
@@ -621,6 +638,48 @@ func (a *Auditor) assoc(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 		if n.Hidden && !n.Revealed && ssid != "" {
 			a.reveal(n, ssid, "an association request", ts)
 		}
+	}
+}
+
+func (a *Auditor) auth(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
+	if m.AuthSeq != 1 || f.Addr1.Group() {
+		return
+	}
+	a.tick(ts, tlAuth)
+	ap := f.Addr1
+	a.auths[ap] = append(a.auths[ap], stamp{ts, f.Addr2})
+	w := a.auths[ap]
+	cut := 0
+	for cut < len(w) && ts.Sub(w[cut].t) > a.opts.AuthWindow {
+		cut++
+	}
+	w = w[cut:]
+	if len(w) > 4*a.opts.AuthFlood {
+		w = w[len(w)-4*a.opts.AuthFlood:]
+	}
+	a.auths[ap] = w
+	seen := map[dot11.MAC]bool{}
+	for _, s := range w {
+		seen[s.mac] = true
+	}
+	label := ap.String()
+	if n := a.nets[ap]; n != nil {
+		label = n.Name()
+	}
+	if f := a.events["auth-flood|"+ap.String()]; f != nil {
+		// Every request during a flood counts; the detail keeps the peak.
+		detail := ""
+		if len(seen) > a.peak[ap] {
+			a.peak[ap] = len(seen)
+			detail = fmt.Sprintf("up to %d different stations authenticated within %s", len(seen), a.opts.AuthWindow)
+		}
+		a.raise("auth-flood", KindNetwork, ap.String(), label, detail, ts, 1)
+		return
+	}
+	if len(seen) >= a.opts.AuthFlood {
+		a.peak[ap] = len(seen)
+		a.raise("auth-flood", KindNetwork, ap.String(), label,
+			fmt.Sprintf("up to %d different stations authenticated within %s", len(seen), a.opts.AuthWindow), ts, len(w))
 	}
 }
 

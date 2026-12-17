@@ -396,3 +396,32 @@ func TestBeaconFlood(t *testing.T) {
 		t.Fatal(s.SSIDs)
 	}
 }
+
+func TestAuthFloodAndKarma(t *testing.T) {
+	x := newAir(t, nil)
+	ap := mac(1)
+	x.send(0, 2412, -50, beacon(ap, 1, dot11.SSIDElement("Corp Wi-Fi"), wpa2(true)))
+	for i := range 25 {
+		sta := dot11.MAC{0x02, 0, 0x5e, 0, 0x30, byte(i)}
+		x.send(time.Second+time.Duration(i)*10*time.Millisecond, 2412, -40, dot11.MgmtFrame(dot11.Auth, ap, sta, ap, 1, dot11.AuthBody(0, 1, 0)))
+		x.send(time.Second, 2412, -40, dot11.MgmtFrame(dot11.Auth, sta, ap, ap, 1, dot11.AuthBody(0, 2, 0)))
+	}
+	if f := has(t, x.a.Findings(), "auth-flood", ap.String()); f.Label != "Corp Wi-Fi" || f.Count != 25 || f.Detail != "up to 25 different stations authenticated within 10s" {
+		t.Fatalf("%+v", f)
+	}
+	if len(x.a.Clients()) != 0 {
+		t.Fatal("authentication frames made clients")
+	}
+
+	k := mac(0x77)
+	for i, name := range []string{"HomeNet", "Airport Free", "Cafe", "Cafe"} {
+		x.send(time.Duration(i)*time.Second, 2437, -40, dot11.MgmtFrame(dot11.ProbeResp, mac(0x20), k, k, 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement(name))))
+	}
+	f := has(t, x.a.Findings(), "karma", k.String())
+	if !strings.Contains(f.Detail, `"HomeNet", "Airport Free", "Cafe"`) {
+		t.Fatal(f.Detail)
+	}
+	if n, _ := x.a.Network(k); n.SSID != "HomeNet" || len(n.Answered) != 3 {
+		t.Fatalf("%+v", n)
+	}
+}
