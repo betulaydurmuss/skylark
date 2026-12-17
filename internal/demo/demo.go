@@ -12,12 +12,15 @@
 package demo
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"sort"
 	"time"
 
 	"github.com/betulaydurmuss/skylark/internal/dot11"
+	"github.com/betulaydurmuss/skylark/internal/pcap"
 	"github.com/betulaydurmuss/skylark/internal/radiotap"
 )
 
@@ -305,4 +308,45 @@ func (g *gen) attacks(victim dot11.MAC) {
 		g.emit(sec(160+0.5*float64(i)), radio(2412, -50), dot11.MgmtFrame(dot11.ProbeReq, dot11.Broadcast, fuzz, dot11.Broadcast, g.next(), []byte{0, 32, 'A', 'A', 'A', 'A'}))
 	}
 	g.emit(sec(162.5), radio(2412, -50), dot11.MgmtFrame(dot11.Auth, lobby.mac, fuzz, lobby.mac, g.next(), []byte{0, 0}))
+}
+
+// WritePcap writes the demo capture as a classic pcap file with radiotap
+// headers and returns the number of frames.
+func WritePcap(w io.Writer) (int, error) {
+	pw, err := pcap.NewWriter(w, pcap.LinkRadiotap)
+	if err != nil {
+		return 0, err
+	}
+	frames := Frames()
+	for _, f := range frames {
+		if err := pw.WriteCut(Start.Add(f.At), f.Data, f.Len); err != nil {
+			return 0, err
+		}
+	}
+	return len(frames), nil
+}
+
+// Replay hands the demo frames to fn in step with a clock running speed
+// times faster than real time, returning after the last frame or when ctx
+// is done. It is the live source for the panel's demo mode.
+func Replay(ctx context.Context, speed float64, fn func(pcap.Packet)) {
+	if speed <= 0 {
+		speed = 1
+	}
+	begin := time.Now()
+	for _, f := range Frames() {
+		due := begin.Add(time.Duration(float64(f.At) / speed))
+		if wait := time.Until(due); wait > 0 {
+			t := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+		} else if ctx.Err() != nil {
+			return
+		}
+		fn(pcap.Packet{Time: Start.Add(f.At), Data: f.Data, OrigLen: f.Len, Link: pcap.LinkRadiotap})
+	}
 }

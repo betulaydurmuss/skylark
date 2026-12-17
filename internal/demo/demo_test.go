@@ -2,9 +2,13 @@ package demo
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/betulaydurmuss/skylark/internal/air"
 	"github.com/betulaydurmuss/skylark/internal/dot11"
@@ -138,6 +142,73 @@ func TestFramesAreStable(t *testing.T) {
 		if a[i].At < 0 || a[i].At >= Length {
 			t.Fatalf("frame %d at %s", i, a[i].At)
 		}
+	}
+}
+
+func TestWritePcap(t *testing.T) {
+	var buf bytes.Buffer
+	n, err := WritePcap(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() > 4<<20 {
+		t.Fatalf("demo capture is %d bytes", buf.Len())
+	}
+	r, err := pcap.NewReader(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for {
+		p, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Link != pcap.LinkRadiotap || count == 0 && !p.Time.Equal(Start.Add(Frames()[0].At)) {
+			t.Fatalf("%+v", p)
+		}
+		count++
+	}
+	if count != n {
+		t.Fatal(count, n)
+	}
+	if _, err := WritePcap(failWriter{}); err == nil {
+		t.Fatal("write error lost")
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestReplayStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	done := make(chan struct{})
+	go func() {
+		Replay(ctx, 1000, func(p pcap.Packet) {
+			n++
+			if n == 100 {
+				cancel()
+			}
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("replay did not stop")
+	}
+	if n < 100 || n > 2000 {
+		t.Fatal(n)
+	}
+	m := 0
+	Replay(context.Background(), 1e9, func(pcap.Packet) { m++ })
+	if m != len(Frames()) {
+		t.Fatal(m)
 	}
 }
 
