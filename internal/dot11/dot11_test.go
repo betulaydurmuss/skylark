@@ -141,3 +141,60 @@ func mgmt(t *testing.T, b []byte) Mgmt {
 	}
 	return m
 }
+
+func TestManagementBodies(t *testing.T) {
+	rsn := NewRSN([]uint8{4}, []uint8{2}, true, false)
+	m := mgmt(t, MgmtFrame(Beacon, Broadcast, ap, ap, 1, BeaconBody(123456, 100, CapESS|CapPrivacy,
+		SSIDElement("Corp Wi-Fi"), RatesElement(0x82, 0x84, 0x8b, 0x96, 12, 18, 24, 36), DSElement(6), CountryElement("DE"),
+		RSNElement(rsn), HTCapElement(), HTOpElement(6, 1), WPSElement(true))))
+	e := m.Elements
+	if m.TSF != 123456 || m.Interval != 100 || e.SSID != "Corp Wi-Fi" || e.Hidden || e.Channel != 6 || e.Country != "DE" || !e.WPS || !e.WPSConfigured || e.Bad {
+		t.Fatalf("%+v %+v", m, e)
+	}
+	if e.Width() != 40 || !slices.Equal(e.Standards("2.4"), []string{"b", "g", "n"}) || !slices.Equal(e.Rates[:3], []uint8{2, 4, 11}) {
+		t.Fatal(e.Width(), e.Standards("2.4"), e.Rates)
+	}
+	if s := SecurityOf(m.Cap, e); s.Label() != "WPA2-PSK" || s.PMF != "capable" || !slices.Equal(s.Ciphers, []string{"CCMP"}) || s.HasTKIP() {
+		t.Fatalf("%+v", s)
+	}
+
+	assoc := mgmt(t, MgmtFrame(AssocReq, ap, sta, ap, 2, AssocReqBody(CapESS, 10, SSIDElement("Corp Wi-Fi"))))
+	if assoc.Listen != 10 || assoc.Elements.SSID != "Corp Wi-Fi" {
+		t.Fatalf("%+v", assoc)
+	}
+	re := append(AssocReqBody(CapESS, 10), out[:]...)
+	re = append(re, SSIDElement("x")...)
+	if r := mgmt(t, MgmtFrame(ReassocReq, ap, sta, ap, 3, re)); r.CurrentAP != out || r.Elements.SSID != "x" {
+		t.Fatalf("%+v", r)
+	}
+	if r := mgmt(t, MgmtFrame(AssocResp, sta, ap, ap, 4, AssocRespBody(CapESS, 0, 5))); r.AID != 5 || r.Status != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if a := mgmt(t, MgmtFrame(Auth, ap, sta, ap, 5, AuthBody(3, 1, 0))); a.AuthAlg != 3 || a.AuthSeq != 1 {
+		t.Fatalf("%+v", a)
+	}
+	if d := mgmt(t, MgmtFrame(Deauth, sta, ap, ap, 6, ReasonBody(7))); d.Reason != 7 || Reason(7) != "class 3 frame from an unassociated station" || Reason(99) != "reason 99" {
+		t.Fatalf("%+v", d)
+	}
+	if a := mgmt(t, MgmtFrame(Action, ap, sta, ap, 7, []byte{3, 1})); a.Category != 3 {
+		t.Fatalf("%+v", a)
+	}
+	if p := mgmt(t, MgmtFrame(ProbeReq, Broadcast, sta, Broadcast, 8, append(SSIDElement(""), RatesElement(2)...))); !p.Elements.HasSSID || !p.Elements.Hidden {
+		t.Fatalf("%+v", p)
+	}
+	// Protected bodies are not read.
+	f, _ := Parse(ProtectedMgmt(Deauth, sta, ap, ap, 9, 18))
+	if p, err := ParseMgmt(f); err != nil || p.Reason != 0 {
+		t.Fatal(p, err)
+	}
+	for _, st := range []uint8{Beacon, AssocReq, ReassocReq, AssocResp, Auth, Deauth, Action} {
+		f, _ := Parse(MgmtFrame(st, ap, sta, ap, 1, nil))
+		if _, err := ParseMgmt(f); !errors.Is(err, ErrShort) {
+			t.Errorf("subtype %d: %v", st, err)
+		}
+	}
+	data, _ := Parse(DataFrame(sta, ap, out, true, 1, 1))
+	if _, err := ParseMgmt(data); err == nil {
+		t.Fatal("data read as management")
+	}
+}
