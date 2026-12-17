@@ -53,6 +53,28 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestFormatRoundTrip(t *testing.T) {
+	p, _ := Load(strings.NewReader(sample), "a")
+	var b strings.Builder
+	if err := Format(&b, p, "learned from x.pcap\nreview it"); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.HasPrefix(out, "# learned from x.pcap\n# review it\n\n") || !strings.Contains(out, `network "Lab \"5\"" security wpa3 pmf required hidden`) ||
+		!strings.Contains(out, "network Guest security open\n") || !strings.Contains(out, `ap 00:00:5e:00:53:01 ssid "Corp Wi-Fi" channel 1 name lobby`) {
+		t.Fatal(out)
+	}
+	q, err := Load(strings.NewReader(out), "b")
+	if err != nil || len(q.Networks) != 3 || len(q.APs) != 2 || q.Networks[2].SSID != `Lab "5"` {
+		t.Fatal(q, err)
+	}
+	b.Reset()
+	_ = Format(&b, &Policy{Networks: []Network{{SSID: "x", Security: "wpa2", PMF: "none"}}}, "")
+	if b.String() != "network x security wpa2\n" {
+		t.Fatalf("%q", b.String())
+	}
+}
+
 func TestLoadErrors(t *testing.T) {
 	cases := map[string]string{
 		"bogus":                              "a:1: unknown statement",

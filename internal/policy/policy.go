@@ -265,3 +265,48 @@ func (p *Policy) APsOf(ssid string) []AP {
 	}
 	return out
 }
+
+// quote writes a name bare when it is one plain word, else quoted.
+func quote(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\"#\\") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// Format writes a policy in the form Load reads, with an optional comment
+// at the top.
+func Format(w io.Writer, p *Policy, comment string) error {
+	var b strings.Builder
+	if comment != "" {
+		for _, l := range strings.Split(comment, "\n") {
+			fmt.Fprintf(&b, "# %s\n", l)
+		}
+		b.WriteString("\n")
+	}
+	for _, n := range p.Networks {
+		fmt.Fprintf(&b, "network %s security %s", quote(n.SSID), n.Security)
+		if n.PMF != "none" {
+			fmt.Fprintf(&b, " pmf %s", n.PMF)
+		}
+		if n.Hidden {
+			b.WriteString(" hidden")
+		}
+		b.WriteString("\n")
+	}
+	if len(p.Networks) > 0 && len(p.APs) > 0 {
+		b.WriteString("\n")
+	}
+	for _, a := range p.APs {
+		fmt.Fprintf(&b, "ap %s ssid %s", a.BSSID, quote(a.SSID))
+		if a.Channel != 0 {
+			fmt.Fprintf(&b, " channel %d", a.Channel)
+		}
+		if a.Name != "" {
+			fmt.Fprintf(&b, " name %s", quote(a.Name))
+		}
+		b.WriteString("\n")
+	}
+	_, err := io.WriteString(w, b.String())
+	return err
+}
