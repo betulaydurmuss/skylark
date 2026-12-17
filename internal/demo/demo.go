@@ -205,7 +205,7 @@ func Frames() []Frame {
 	}
 
 	// The office's own clients.
-	laptop, phone, visitor, bench, desk := MAC(0x20), MAC(0x21), MAC(0x22), MAC(0x23), MAC(0x25)
+	laptop, phone, visitor, bench, desk, camera := MAC(0x20), MAC(0x21), MAC(0x22), MAC(0x23), MAC(0x25), MAC(0x26)
 	g.join(sec(2), laptop, lobby, "Corp Wi-Fi", -45)
 	g.talk(laptop, lobby, sec(2.1), sec(40), 0.4, -45)
 	g.join(sec(5), phone, floor2, "Corp Wi-Fi", -60)
@@ -216,10 +216,24 @@ func Frames() []Frame {
 	g.join(sec(30), bench, lab, "Lab", -63)
 	g.talk(bench, lab, sec(30.1), Length, 0.7, -63)
 	g.talk(desk, printer, sec(1), Length, 2, -59)
+	g.camera(camera)
 
 	g.attacks(laptop)
 	sort.SliceStable(g.frames, func(i, j int) bool { return g.frames[i].At < g.frames[j].At })
 	return g.frames
+}
+
+// camera is an old 802.11b camera streaming to CamLink at 1 Mb/s, which
+// fills channel 11. Its frames often arrive damaged.
+func (g *gen) camera(cam dot11.MAC) {
+	g.join(sec(1), cam, camlink, "CamLink", -70)
+	for at := sec(1.1); at < Length; at += sec(1.0/45) + time.Duration(g.rng.IntN(500))*time.Microsecond {
+		h := radio(camlink.freq, g.noise(-70))
+		if g.rng.IntN(100) < 15 {
+			h.Flags |= radiotap.FlagBadFCS
+		}
+		g.cut(at, h, dot11.DataFrame(cam, camlink.mac, MAC(0x98), true, g.next(), 1500), 40)
+	}
 }
 
 func (g *gen) attacks(victim dot11.MAC) {
