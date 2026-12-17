@@ -494,3 +494,59 @@ func TestLimits(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+func TestLearn(t *testing.T) {
+	x := newAir(t, nil)
+	x.send(0, 2412, -50, beacon(mac(1), 1, dot11.SSIDElement("Corp Wi-Fi"), dot11.DSElement(1), wpa2(true)))
+	x.send(0, 5180, -50, beacon(mac(2), 1, dot11.SSIDElement("Corp Wi-Fi"), dot11.DSElement(36), wpa2(false)))
+	x.send(0, 2437, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(8), mac(8), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Corp Wi-Fi"))))
+	x.send(0, 2437, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(3), mac(3), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Guest"), dot11.DSElement(6))))
+	x.send(0, 5200, -60, beacon(mac(4), 1, dot11.HiddenSSID(6), wpa2(true)))
+	for i, name := range []string{"a", "b", "c"} {
+		x.send(time.Duration(i)*time.Second, 2437, -40, dot11.MgmtFrame(dot11.ProbeResp, mac(0x20), mac(0x77), mac(0x77), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement(name))))
+	}
+	d := x.a.Learn()
+	var b strings.Builder
+	if err := policy.Format(&b, d.Policy, ""); err != nil {
+		t.Fatal(err)
+	}
+	want := `network "Corp Wi-Fi" security wpa2
+network Guest security open
+
+ap 00:00:5e:00:53:01 ssid "Corp Wi-Fi" channel 1
+ap 00:00:5e:00:53:02 ssid "Corp Wi-Fi" channel 36
+ap 00:00:5e:00:53:03 ssid Guest channel 6
+`
+	if b.String() != want {
+		t.Fatalf("got\n%s\nwant\n%s", b.String(), want)
+	}
+	var skipped []string
+	for _, s := range d.Skipped {
+		skipped = append(skipped, s.BSSID.String()[15:]+" "+s.Reason)
+	}
+	if !slices.Equal(skipped, []string{"04 its name was never seen", "08 evil-twin finding", "77 karma finding"}) {
+		t.Fatal(skipped)
+	}
+	// The learned policy, loaded back, silences the network's findings.
+	p, err := policy.Load(strings.NewReader(b.String()), "learned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := newAir(t, func(o *Options) { o.Policy = p })
+	y.send(0, 2437, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(3), mac(3), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Guest"), dot11.DSElement(6))))
+	if fs := y.a.Findings(); len(fs) != 0 {
+		t.Fatal(codes(fs))
+	}
+}
+
+func TestWeakerSiblingSkippedByLearn(t *testing.T) {
+	x := newAir(t, func(o *Options) {
+		o.Policy = testPolicy(t, "network Corp security wpa2\nap 00:00:5e:00:53:01 ssid Corp")
+	})
+	x.send(0, 2412, -50, beacon(mac(1), 1, dot11.SSIDElement("Corp"), wpa2(true)))
+	x.send(0, 2412, -50, beacon(mac(2), 1, dot11.SSIDElement("Corp"), wpa2(true)))
+	d := x.a.Learn()
+	if len(d.Skipped) != 1 || d.Skipped[0].Reason != "rogue-ap finding" || len(d.Policy.APs) != 1 || d.Policy.Networks[0].PMF != "capable" {
+		t.Fatalf("%+v", d)
+	}
+}
