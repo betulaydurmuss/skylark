@@ -1,0 +1,206 @@
+// Package server hosts the panel: a JSON API over the loaded captures, the
+// policy and the catalog of checks, a stream that says when captures
+// change, an upload endpoint for more capture files and the embedded page.
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/betulaydurmuss/skylark/internal/air"
+	"github.com/betulaydurmuss/skylark/internal/capture"
+	"github.com/betulaydurmuss/skylark/internal/dot11"
+)
+
+// Meta describes the running instance to the panel.
+type Meta struct {
+	Version string    `json:"version"`
+	Started time.Time `json:"started"`
+	Mode    string    `json:"mode"`
+}
+
+// Options configure New.
+type Options struct {
+	Set *capture.Set
+	Log *slog.Logger
+	// Token, when set, must accompany every API request as a bearer token
+	// or a token query parameter.
+	Token     string
+	Meta      Meta
+	Heartbeat time.Duration
+	// MaxUpload bounds an uploaded capture; uploads are refused when 0.
+	MaxUpload int64
+}
+
+// Server is an http.Handler.
+type Server struct {
+	opt Options
+	mux *http.ServeMux
+}
+
+// New wires the routes.
+func New(opt Options) *Server {
+	if opt.Heartbeat <= 0 {
+		opt.Heartbeat = 15 * time.Second
+	}
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.DiscardHandler)
+	}
+	s := &Server{opt: opt, mux: http.NewServeMux()}
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	s.mux.Handle("GET /api/meta", s.guard(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, struct {
+			Meta
+			Uploads  bool           `json:"uploads"`
+			Policy   bool           `json:"policy"`
+			Captures []capture.Info `json:"captures"`
+		}{s.opt.Meta, s.opt.MaxUpload > 0, s.opt.Set.Policy() != nil, s.opt.Set.Infos()})
+	}))
+	s.mux.Handle("GET /api/captures", s.guard(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.opt.Set.Infos())
+	}))
+	s.mux.Handle("GET /api/captures/{id}", s.guard(s.view))
+	s.mux.Handle("GET /api/captures/{id}/networks/{bssid}", s.guard(s.network))
+	s.mux.Handle("GET /api/captures/{id}/clients", s.guard(s.clients))
+	s.mux.Handle("GET /api/captures/{id}/clients/{mac}", s.guard(s.client))
+	s.mux.Handle("GET /", uiHandler())
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+	start := time.Now()
+	s.mux.ServeHTTP(w, r)
+	if r.URL.Path != "/api/stream" {
+		s.opt.Log.Debug("http", "method", r.Method, "path", r.URL.Path, "took", time.Since(start))
+	}
+}
+
+func (s *Server) guard(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.opt.Token != "" {
+			got := r.URL.Query().Get("token")
+			if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+				got = v
+			}
+			if subtle.ConstantTimeCompare([]byte(got), []byte(s.opt.Token)) != 1 {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="skylark"`)
+				writeError(w, http.StatusUnauthorized, "missing or wrong token")
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	})
+}
+
+func (s *Server) capture(w http.ResponseWriter, r *http.Request) *capture.Capture {
+	c := s.opt.Set.Get(r.PathValue("id"))
+	if c == nil {
+		writeError(w, http.StatusNotFound, "no such capture")
+	}
+	return c
+}
+
+func (s *Server) view(w http.ResponseWriter, r *http.Request) {
+	if c := s.capture(w, r); c != nil {
+		writeJSON(w, http.StatusOK, c.View())
+	}
+}
+
+func macParam(w http.ResponseWriter, r *http.Request, name string) (dot11.MAC, bool) {
+	m, err := dot11.ParseMAC(r.PathValue(name))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "not a MAC address")
+		return m, false
+	}
+	return m, true
+}
+
+func findingsAbout(c *capture.Capture, subject string) []air.Finding {
+	out := []air.Finding{}
+	for _, f := range c.View().Findings {
+		if f.Subject == subject {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// NetworkDetail is an access point with its clients and the findings
+// about it.
+type NetworkDetail struct {
+	air.Network
+	ClientList  []air.Client  `json:"clientList"`
+	FindingList []air.Finding `json:"findingList"`
+}
+
+func (s *Server) network(w http.ResponseWriter, r *http.Request) {
+	c := s.capture(w, r)
+	if c == nil {
+		return
+	}
+	m, ok := macParam(w, r, "bssid")
+	if !ok {
+		return
+	}
+	n, clients, ok := c.Network(m)
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such access point in this capture")
+		return
+	}
+	if clients == nil {
+		clients = []air.Client{}
+	}
+	writeJSON(w, http.StatusOK, NetworkDetail{Network: n, ClientList: clients, FindingList: findingsAbout(c, n.BSSID.String())})
+}
+
+func (s *Server) clients(w http.ResponseWriter, r *http.Request) {
+	if c := s.capture(w, r); c != nil {
+		writeJSON(w, http.StatusOK, c.Clients())
+	}
+}
+
+// ClientDetail is a station with the findings about it.
+type ClientDetail struct {
+	air.Client
+	FindingList []air.Finding `json:"findingList"`
+}
+
+func (s *Server) client(w http.ResponseWriter, r *http.Request) {
+	c := s.capture(w, r)
+	if c == nil {
+		return
+	}
+	m, ok := macParam(w, r, "mac")
+	if !ok {
+		return
+	}
+	cl, ok := c.Client(m)
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such client in this capture")
+		return
+	}
+	writeJSON(w, http.StatusOK, ClientDetail{Client: cl, FindingList: findingsAbout(c, cl.MAC.String())})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
