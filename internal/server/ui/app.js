@@ -429,7 +429,7 @@ async function findingsPage(query) {
     const open = ui.open.has(key);
     return h('li', { class: `finding ${f.level}` },
       h('button', { class: 'frow', 'aria-expanded': String(open), onclick: () => { if (open) ui.open.delete(key); else ui.open.add(key); findingsPage(); } },
-        level(f.level), h('span', { class: 'ftitle' }, f.title), h('span', { class: 'fsub' }, f.label), h('span', { class: 'fcount mono' }, `×${num(f.count)}`), h('span', { class: 'fwhen mono' }, clock(f.last))),
+        level(f.level), h('span', { class: 'ftitle' }, f.title), h('span', { class: 'fsub' }, f.label, f.kind === 'network' && f.label !== f.subject ? h('span', { class: 'mono muted' }, ' ' + f.subject) : null), h('span', { class: 'fcount mono' }, `×${num(f.count)}`), h('span', { class: 'fwhen mono' }, clock(f.last))),
       open ? h('div', { class: 'fbody' },
         h('p', {}, subjectOf(f), ': ', f.detail),
         h('p', { class: 'muted' }, c.why),
