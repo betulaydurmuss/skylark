@@ -368,6 +368,52 @@ func Clients(w io.Writer, cs []air.Client, format string) error {
 	return flush(w, &b, table(&b, format == Markdown, clientHead, clientRows(cs)))
 }
 
+// Channels writes one line per channel.
+func Channels(w io.Writer, cs []air.Channel, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	if format == JSON {
+		return writeJSON(w, cs)
+	}
+	rows := make([][]string, 0, len(cs))
+	for _, c := range cs {
+		damaged := "0"
+		if c.BadFCS > 0 {
+			damaged = fmt.Sprintf("%d (%.1f%%)", c.BadFCS, float64(c.BadFCS)*100/float64(c.Frames))
+		}
+		rows = append(rows, []string{
+			c.Band, fmt.Sprint(c.Number), fmt.Sprintf("%d MHz", c.Freq), fmt.Sprint(c.Networks), fmt.Sprint(c.Frames),
+			damaged, fmt.Sprintf("%.1f%%", c.Utilization), signal(c.Signal), orDash(c.Worst),
+		})
+	}
+	var b strings.Builder
+	return flush(w, &b, table(&b, format == Markdown, []string{"Band", "Ch", "Freq", "APs", "Frames", "Damaged", "Busy", "Signal", "Worst"}, rows))
+}
+
+// Checks writes the catalog of findings.
+func Checks(w io.Writer, format string) error {
+	if err := checkFormat(format); err != nil {
+		return err
+	}
+	switch format {
+	case JSON:
+		return writeJSON(w, air.Checks)
+	case Markdown:
+		var b strings.Builder
+		for _, c := range air.Checks {
+			fmt.Fprintf(&b, "## %s (%s)\n\n**%s.** %s\n\n*What to do:* %s\n\n", c.Code, c.Level, mdEscape(c.Title), mdEscape(c.Why), mdEscape(c.Fix))
+		}
+		return flush(w, &b, nil)
+	}
+	rows := make([][]string, 0, len(air.Checks))
+	for _, c := range air.Checks {
+		rows = append(rows, []string{c.Level, c.Code, c.Title})
+	}
+	var b strings.Builder
+	return flush(w, &b, table(&b, false, []string{"level", "code", "title"}, rows))
+}
+
 func signal(s air.Signal) string {
 	if s.N == 0 {
 		return "-"
