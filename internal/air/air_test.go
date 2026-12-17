@@ -367,3 +367,32 @@ func TestClone(t *testing.T) {
 	y.beacons(6*time.Second, time.Second, 2412, ap, dot11.SSIDElement("Corp Wi-Fi"))
 	hasNot(t, y.a.Findings(), "bssid-clone")
 }
+
+func TestBeaconFlood(t *testing.T) {
+	x := newAir(t, nil)
+	x.beacons(0, 2*time.Second, 2412, mac(1), dot11.SSIDElement("Corp Wi-Fi"), wpa2(true))
+	// Networks in the first ten seconds are the baseline.
+	for i := range 50 {
+		b := dot11.MAC{0x02, 0, 0x5e, 0, 0x10, byte(i)}
+		x.send(time.Second, 2412, -80, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, b, b, 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("early"))))
+	}
+	hasNot(t, x.a.Findings(), "beacon-flood")
+	for i := range 60 {
+		b := dot11.MAC{0x02, 0, 0x5e, 0, 0x20, byte(i)}
+		x.send(20*time.Second+time.Duration(i)*50*time.Millisecond, 2412, -80, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, b, b, 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("free-"+string(rune('a'+i%26))))))
+	}
+	fs := x.a.Findings()
+	f := has(t, fs, "beacon-flood", "air")
+	if f.Count != 60 || x.a.Summary().FloodNetworks != 60 {
+		t.Fatalf("%+v", f)
+	}
+	// Flood networks raise no findings of their own.
+	for _, f := range fs {
+		if strings.HasPrefix(f.Subject, "02:00:5e:00:20") {
+			t.Fatalf("flood network has %s", f.Code)
+		}
+	}
+	if s := x.a.Summary(); s.SSIDs != 2 {
+		t.Fatal(s.SSIDs)
+	}
+}

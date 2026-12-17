@@ -433,7 +433,35 @@ func (a *Auditor) network(bssid dot11.MAC, ts time.Time) *Network {
 	a.nets[bssid] = n
 	// A client seen first under this address was an access point.
 	delete(a.clients, bssid)
+	a.arrive(n, ts)
 	return n
+}
+
+// arrive tracks new access points for the beacon flood check.
+func (a *Auditor) arrive(n *Network, ts time.Time) {
+	o := a.opts
+	if ts.Sub(a.sum.Start) < o.BeaconWarmup {
+		return
+	}
+	a.arrivals = append(a.arrivals, stamp{ts, n.BSSID})
+	cut := 0
+	for cut < len(a.arrivals) && ts.Sub(a.arrivals[cut].t) > o.BeaconWindow {
+		cut++
+	}
+	a.arrivals = a.arrivals[cut:]
+	if len(a.arrivals) < o.BeaconFlood {
+		return
+	}
+	marked := 0
+	for _, s := range a.arrivals {
+		if m := a.nets[s.mac]; m != nil && !m.Flood {
+			m.Flood = true
+			marked++
+		}
+	}
+	a.sum.FloodNetworks += marked
+	a.raise("beacon-flood", KindAir, "air", "the air",
+		fmt.Sprintf("%d new access points within %s; %d appeared during floods in all", len(a.arrivals), o.BeaconWindow, a.sum.FloodNetworks), ts, marked)
 }
 
 func (a *Auditor) beacon(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
