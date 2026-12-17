@@ -87,6 +87,7 @@ const mono = (t) => h('span', { class: 'mono' }, t);
 
 function fmtSecs(sec) {
   if (!(sec > 0)) return '0 s';
+  if (sec >= 60) sec = Math.round(sec);
   if (sec < 60) return `${sec.toFixed(1)} s`;
   if (sec < 3600) return `${Math.floor(sec / 60)} min ${Math.round(sec % 60)} s`;
   return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
