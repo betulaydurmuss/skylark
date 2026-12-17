@@ -477,3 +477,20 @@ func TestChannels(t *testing.T) {
 		t.Fatal(c.Frames)
 	}
 }
+
+func TestLimits(t *testing.T) {
+	x := newAir(t, func(o *Options) { o.MaxNetworks, o.MaxClients, o.MaxFindings = 2, 1, 1 })
+	for i := range 4 {
+		x.send(0, 2412, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(byte(i)+1), mac(byte(i)+1), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("n"))))
+		x.send(0, 2412, -50, dot11.MgmtFrame(dot11.ProbeReq, dot11.Broadcast, mac(byte(i)+0x20), dot11.Broadcast, 1, dot11.SSIDElement("x")))
+	}
+	s := x.a.Summary()
+	if s.Networks != 2 || s.DroppedNetworks != 2 || s.Clients != 1 || s.DroppedClients != 3 || s.DroppedFindings != 0 {
+		t.Fatalf("%+v", s)
+	}
+	x.send(0, 2412, -50, dot11.MgmtFrame(dot11.ProbeReq, dot11.Broadcast, mac(0x20), dot11.Broadcast, 1, dot11.SSIDElement("y")))
+	x.send(0, 2412, -50, dot11.MgmtFrame(dot11.Deauth, dot11.Broadcast, mac(1), mac(1), 1, dot11.ReasonBody(1)))
+	if s := x.a.Summary(); s.DroppedFindings != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
