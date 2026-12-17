@@ -450,3 +450,30 @@ func TestProbeLeakAndMalformed(t *testing.T) {
 		t.Fatal("malformed count")
 	}
 }
+
+func TestChannels(t *testing.T) {
+	x := newAir(t, nil)
+	// Big frames at 1 Mb/s fill the channel; a third of them are damaged.
+	for i := range 120 {
+		b := append(radiotap.Build(radiotap.Header{Flags: radiotap.FlagFCS, Freq: 2462, Signal: -60, HasSignal: true, Rate: 2}), dot11.WithFCS(dot11.DataFrame(mac(0x20), mac(1), mac(0x99), true, 1, 1400))...)
+		if i%3 == 0 {
+			b[len(b)-1] ^= 0xff
+		}
+		f, _ := dot11.Decode(pcap.LinkRadiotap, b, len(b))
+		x.a.Add(f, t0.Add(time.Duration(i)*10*time.Millisecond))
+	}
+	fs := x.a.Findings()
+	busy := has(t, fs, "channel-busy", "2.4:11")
+	noisy := has(t, fs, "fcs-errors", "2.4:11")
+	if busy.Kind != KindChannel || busy.Label != "channel 11 (2.4 GHz)" || noisy.Detail != "40 of 120 frames (33.3%) failed their check sequence" {
+		t.Fatalf("%+v %+v", busy, noisy)
+	}
+	ch := x.a.Channels()[0]
+	if ch.Utilization <= 100 || ch.BadFCS != 40 || ch.Worst != Warn || x.a.Summary().BadFCS != 40 {
+		t.Fatalf("%+v", ch)
+	}
+	// Damaged frames are not trusted: the 80 good ones made the client.
+	if c, _ := x.a.Client(mac(0x20)); c.Frames != 80 {
+		t.Fatal(c.Frames)
+	}
+}

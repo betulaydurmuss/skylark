@@ -50,6 +50,9 @@ func (a *Auditor) derive() []Finding {
 		}
 		out = append(out, a.deriveNetwork(n, strongest)...)
 	}
+	for _, c := range a.channels {
+		out = append(out, a.deriveChannel(c)...)
+	}
 	return out
 }
 
@@ -160,4 +163,27 @@ func (a *Auditor) versusPolicy(n *Network, want policy.Network, add func(code, d
 	if len(drift) > 0 {
 		add("policy-drift", strings.Join(drift, "; "))
 	}
+}
+
+func (a *Auditor) deriveChannel(c *Channel) []Finding {
+	if c.Frames < 50 {
+		return nil
+	}
+	v := a.snapChannel(c)
+	var out []Finding
+	add := func(code, detail string) {
+		k := CheckFor(code)
+		out = append(out, Finding{
+			Code: code, Level: k.Level, Title: k.Title, Kind: KindChannel, Subject: v.Key(),
+			Label: fmt.Sprintf("channel %d (%s GHz)", v.Number, v.Band), Detail: detail,
+			Count: v.Frames, First: c.first, Last: c.last,
+		})
+	}
+	if v.Utilization > a.opts.BusyPercent {
+		add("channel-busy", fmt.Sprintf("frames took %.1f%% of the air over %s", v.Utilization, v.Span.Round(1e8)))
+	}
+	if pct := float64(c.BadFCS) * 100 / float64(c.Frames); pct > a.opts.FCSPercent {
+		add("fcs-errors", fmt.Sprintf("%d of %d frames (%.1f%%) failed their check sequence", c.BadFCS, c.Frames, pct))
+	}
+	return out
 }
