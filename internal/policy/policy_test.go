@@ -52,3 +52,36 @@ func TestLoad(t *testing.T) {
 		t.Fatal("pmf ranks")
 	}
 }
+
+func TestLoadErrors(t *testing.T) {
+	cases := map[string]string{
+		"bogus":                              "a:1: unknown statement",
+		`network "open`:                      "not closed",
+		"network":                            "needs a name",
+		`network ""`:                         "needs a name",
+		"network " + strings.Repeat("x", 33): "1 to 32",
+		"network a\nnetwork a":               "a:2: network \"a\" is listed twice",
+		"network a security wpa4":            "is not one of",
+		"network a pmf maybe":                "not none, capable or required",
+		"network a colour red":               "unknown setting",
+		"network a security":                 "needs a value",
+		"ap":                                 "needs a BSSID",
+		"ap zz":                              "not a MAC address",
+		"ap 01:00:5e:00:00:01 ssid a":        "group address",
+		"network a\nap 00:00:5e:00:53:01 ssid a\nap 00:00:5e:00:53:01 ssid a": "listed twice",
+		"network a\nap 00:00:5e:00:53:01 ssid a channel 0":                    "1 to 233",
+		"network a\nap 00:00:5e:00:53:01 ssid a speed 9":                      "unknown setting",
+		"network a\nap 00:00:5e:00:53:01 ssid":                                "needs a value",
+		"ap 00:00:5e:00:53:01 channel 1":                                      "needs the ssid",
+		"ap 00:00:5e:00:53:01 ssid b":                                         "a:1: ap 00:00:5e:00:53:01 broadcasts \"b\"",
+	}
+	for in, want := range cases {
+		_, err := Load(strings.NewReader(in), "a")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+	}
+	if _, err := Load(strings.NewReader(strings.Repeat("x", 70<<10)), "a"); err == nil {
+		t.Fatal("overlong line accepted")
+	}
+}
