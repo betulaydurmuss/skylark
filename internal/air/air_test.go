@@ -212,3 +212,57 @@ func TestHiddenRevealed(t *testing.T) {
 		t.Fatalf("%+v", n)
 	}
 }
+
+func TestDeauthFlood(t *testing.T) {
+	x := newAir(t, nil)
+	ap, sta := mac(1), mac(0x20)
+	x.beacons(0, time.Second, 2412, ap, dot11.SSIDElement("Corp Wi-Fi"), wpa2(false))
+	x.send(time.Second, 2412, -40, dot11.DataFrame(sta, ap, mac(0x99), true, 1, 10))
+	// One deauthentication is a station leaving; it is not an attack.
+	x.send(2*time.Second, 2412, -70, dot11.MgmtFrame(dot11.Deauth, sta, ap, ap, 1, dot11.ReasonBody(3)))
+	hasNot(t, x.a.Findings(), "deauth-flood")
+	for i := range 30 {
+		x.send(10*time.Second+time.Duration(i)*100*time.Millisecond, 2412, -30, dot11.MgmtFrame(dot11.Deauth, sta, ap, ap, uint16(i), dot11.ReasonBody(7)))
+	}
+	f := has(t, x.a.Findings(), "deauth-flood", sta.String())
+	if f.Count != 30 || f.Kind != KindClient || !strings.Contains(f.Detail, "class 3 frame") || !f.Last.Equal(t0.Add(12900*time.Millisecond)) {
+		t.Fatalf("%+v", f)
+	}
+	c, _ := x.a.Client(sta)
+	if c.Deauths != 31 || c.Associated || c.Worst != Bad {
+		t.Fatalf("%+v", c)
+	}
+	// Protected deauthentications are not counted.
+	for range 20 {
+		x.send(20*time.Second, 2412, -30, dot11.ProtectedMgmt(dot11.Deauth, mac(0x22), ap, ap, 1, 18))
+	}
+	if s := x.a.Summary(); s.ProtectedDeauths != 20 {
+		t.Fatal(s.ProtectedDeauths)
+	}
+	// A flood aimed at the access point names the network.
+	for range 10 {
+		x.send(30*time.Second, 2412, -30, dot11.MgmtFrame(dot11.Disassoc, ap, sta, ap, 1, dot11.ReasonBody(8)))
+	}
+	if f := has(t, x.a.Findings(), "deauth-flood", ap.String()); f.Kind != KindNetwork || f.Label != "Corp Wi-Fi" || !strings.Contains(f.Detail, "disassociation") {
+		t.Fatalf("%+v", f)
+	}
+	tl := x.a.Timeline(4)
+	total := 0
+	for _, b := range tl {
+		total += b.Deauth
+	}
+	if len(tl) != 4 || total != 41 || tl[0].Beacons != 10 || len(x.a.Timeline(0)) != 0 {
+		t.Fatalf("%+v", tl)
+	}
+}
+
+func TestBroadcastDeauth(t *testing.T) {
+	x := newAir(t, nil)
+	ap := mac(1)
+	x.send(0, 2412, -50, beacon(ap, 1, dot11.SSIDElement("Corp Wi-Fi"), wpa2(false)))
+	x.send(time.Second, 2412, -30, dot11.MgmtFrame(dot11.Deauth, dot11.Broadcast, ap, ap, 1, dot11.ReasonBody(7)))
+	x.send(time.Second, 2412, -30, dot11.MgmtFrame(dot11.Disassoc, dot11.Broadcast, ap, ap, 2, dot11.ReasonBody(7)))
+	if f := has(t, x.a.Findings(), "broadcast-deauth", ap.String()); f.Count != 2 || f.Label != "Corp Wi-Fi" {
+		t.Fatalf("%+v", f)
+	}
+}

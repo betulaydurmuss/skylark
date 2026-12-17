@@ -412,6 +412,8 @@ func (a *Auditor) mgmt(f dot11.Frame, ts time.Time) {
 				a.join(c, f.Addr2)
 			}
 		}
+	case dot11.Deauth, dot11.Disassoc:
+		a.deauth(f, m, ts)
 	}
 }
 
@@ -562,6 +564,61 @@ func (a *Auditor) assoc(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
 		if n.Hidden && !n.Revealed && ssid != "" {
 			a.reveal(n, ssid, "an association request", ts)
 		}
+	}
+}
+
+func (a *Auditor) deauth(f dot11.Frame, m dot11.Mgmt, ts time.Time) {
+	if f.Protected() {
+		// Protected frames cannot be forged without the key.
+		a.sum.ProtectedDeauths++
+		return
+	}
+	a.tick(ts, tlDeauth)
+	what := "deauthentication"
+	if f.Subtype == dot11.Disassoc {
+		what = "disassociation"
+	}
+	reason := dot11.Reason(m.Reason)
+	if f.Addr1.Group() {
+		label := f.Addr3.String()
+		if n := a.nets[f.Addr3]; n != nil {
+			label = n.Name()
+		}
+		a.raise("broadcast-deauth", KindNetwork, f.Addr3.String(), label,
+			fmt.Sprintf("%s to every station, sent as %s, %s", what, f.Addr2, reason), ts, 1)
+		return
+	}
+	target := f.Addr1
+	kind, label := KindClient, target.String()
+	if n := a.nets[target]; n != nil {
+		kind, label = KindNetwork, n.Name()
+	} else if c := a.client(target, ts); c != nil {
+		c.Deauths++
+		if c.BSSID == f.Addr2 || c.BSSID == f.Addr3 {
+			c.Associated = false
+		}
+	}
+	a.deauths[target] = append(a.deauths[target], ts)
+	w := a.deauths[target]
+	cut := 0
+	for cut < len(w) && ts.Sub(w[cut]) > a.opts.DeauthWindow {
+		cut++
+	}
+	w = w[cut:]
+	a.deauths[target] = w
+	detail := fmt.Sprintf("up to %d %s frames within %s, sent as %s, %s", len(w), what, a.opts.DeauthWindow, f.Addr2, reason)
+	if a.events["deauth-flood|"+target.String()] != nil {
+		if len(w) <= a.peak[target] {
+			detail = ""
+		} else {
+			a.peak[target] = len(w)
+		}
+		a.raise("deauth-flood", kind, target.String(), label, detail, ts, 1)
+		return
+	}
+	if len(w) >= a.opts.DeauthBurst {
+		a.peak[target] = len(w)
+		a.raise("deauth-flood", kind, target.String(), label, detail, ts, len(w))
 	}
 }
 
