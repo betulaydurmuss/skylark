@@ -8,6 +8,7 @@ import (
 
 	"github.com/betulaydurmuss/skylark/internal/dot11"
 	"github.com/betulaydurmuss/skylark/internal/pcap"
+	"github.com/betulaydurmuss/skylark/internal/policy"
 	"github.com/betulaydurmuss/skylark/internal/radiotap"
 )
 
@@ -278,5 +279,68 @@ func TestEvilTwinWithoutPolicy(t *testing.T) {
 	}
 	if fs[0].Code != "evil-twin" {
 		t.Fatal(codes(fs))
+	}
+}
+
+func testPolicy(t *testing.T, text string) *policy.Policy {
+	p, err := policy.Load(strings.NewReader(text), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestPolicy(t *testing.T) {
+	p := testPolicy(t, `network "Corp Wi-Fi" security wpa2 pmf capable
+network Guest security open
+network Lab security wpa3 pmf required
+ap 00:00:5e:00:53:01 ssid "Corp Wi-Fi" channel 1
+ap 00:00:5e:00:53:02 ssid "Corp Wi-Fi" channel 36
+`)
+	x := newAir(t, func(o *Options) { o.Policy = p })
+	x.send(0, 2437, -50, beacon(mac(1), 1, dot11.SSIDElement("Corp Wi-Fi"), dot11.DSElement(6), wpa2(true)))                                                         // moved channel
+	x.send(0, 5180, -50, beacon(mac(2), 1, dot11.SSIDElement("Corp Wi-Fi"), wpa2(false)))                                                                            // lost PMF
+	x.send(0, 2412, -50, beacon(mac(7), 1, dot11.SSIDElement("Corp Wi-Fi"), wpa2(true)))                                                                             // not listed
+	x.send(0, 2412, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(8), mac(8), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Corp Wi-Fi")))) // open twin
+	x.send(0, 2437, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(3), mac(3), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Guest"))))
+	x.send(0, 5200, -50, beacon(mac(9), 1, dot11.SSIDElement("Lab"), wpa2(true)))
+	x.send(0, 5220, -50, beacon(mac(10), 1, dot11.HiddenSSID(3), dot11.RSNElement(dot11.NewRSN([]uint8{4}, []uint8{8}, true, true))))
+	fs := x.a.Findings()
+	if f := has(t, fs, "policy-drift", mac(1).String()); f.Detail != "channel is 6, the policy says 1" {
+		t.Fatal(f.Detail)
+	}
+	if f := has(t, fs, "policy-drift", mac(2).String()); !strings.Contains(f.Detail, "protection is none, the policy says capable") {
+		t.Fatal(f.Detail)
+	}
+	has(t, fs, "rogue-ap", mac(7).String())
+	has(t, fs, "evil-twin", mac(8).String())
+	has(t, fs, "evil-twin", mac(9).String())
+	for _, f := range fs {
+		if f.Subject == mac(3).String() {
+			t.Fatalf("an open network the policy calls open has %s", f.Code)
+		}
+	}
+	if n, _ := x.a.Network(mac(7)); n.Policy != "rogue" {
+		t.Fatal(n.Policy)
+	}
+	if n, _ := x.a.Network(mac(3)); n.Policy != "ours" {
+		t.Fatal(n.Policy)
+	}
+	if n, _ := x.a.Network(mac(10)); n.Policy != "" {
+		t.Fatal(n.Policy)
+	}
+
+	// A listed access point that is weaker drifts rather than being a twin;
+	// one that hides a shown name drifts too.
+	y := newAir(t, func(o *Options) { o.Policy = p })
+	y.send(0, 2412, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(1), mac(1), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Corp Wi-Fi"), dot11.DSElement(1))))
+	y.send(time.Second, 2412, -50, dot11.MgmtFrame(dot11.ProbeResp, mac(0x20), mac(3), mac(3), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.SSIDElement("Guest"))))
+	y.send(2*time.Second, 2412, -50, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(3), mac(3), 1, dot11.BeaconBody(1, 100, dot11.CapESS, dot11.HiddenSSID(5))))
+	fs = y.a.Findings()
+	if f := has(t, fs, "policy-drift", mac(1).String()); !strings.Contains(f.Detail, "security is open, the policy says wpa2") {
+		t.Fatal(f.Detail)
+	}
+	if f := has(t, fs, "policy-drift", mac(3).String()); f.Detail != "the name is hidden, the policy says shown" {
+		t.Fatal(f.Detail)
 	}
 }

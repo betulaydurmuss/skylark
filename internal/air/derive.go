@@ -101,6 +101,7 @@ func (a *Auditor) deriveNetwork(n *Network, strongest map[string]*Network) []Fin
 	}
 	switch {
 	case ours:
+		a.versusPolicy(n, want, add)
 	case n.SSID != "":
 		if s := strongest[n.SSID]; s != nil && secRank[sec.Level] < secRank[s.Security.Level] {
 			add("evil-twin", fmt.Sprintf("broadcasts %q as %s; %s broadcasts it as %s", n.SSID, sec.Label(), s.BSSID, s.Security.Label()))
@@ -119,4 +120,44 @@ func overlaps(ch int) string {
 		}
 	}
 	return strings.Join(hit, " and ")
+}
+
+// versusPolicy compares an access point with the network the policy
+// names, and with the policy's list of access points.
+func (a *Auditor) versusPolicy(n *Network, want policy.Network, add func(code, detail string)) {
+	p := a.opts.Policy
+	sec := n.Security
+	weaker := secRank[sec.Level] < secRank[want.Security]
+	listed, isListed := p.AP(n.BSSID)
+	if isListed && listed.SSID != n.SSID {
+		isListed = false
+	}
+	if len(p.APsOf(n.SSID)) > 0 && !isListed {
+		if weaker {
+			add("evil-twin", fmt.Sprintf("broadcasts %q as %s; the policy requires %s and does not list this access point", n.SSID, sec.Label(), want.Security))
+		} else {
+			add("rogue-ap", fmt.Sprintf("broadcasts %q, but the policy does not list this access point", n.SSID))
+		}
+		return
+	}
+	if weaker && !isListed {
+		add("evil-twin", fmt.Sprintf("broadcasts %q as %s; the policy requires %s", n.SSID, sec.Label(), want.Security))
+		return
+	}
+	var drift []string
+	if sec.Level != want.Security {
+		drift = append(drift, fmt.Sprintf("security is %s, the policy says %s", sec.Level, want.Security))
+	}
+	if policy.PMFRank(sec.PMF) < policy.PMFRank(want.PMF) {
+		drift = append(drift, fmt.Sprintf("management frame protection is %s, the policy says %s", sec.PMF, want.PMF))
+	}
+	if n.Hidden != want.Hidden {
+		drift = append(drift, map[bool]string{true: "the name is hidden, the policy says shown", false: "the name is shown, the policy says hidden"}[n.Hidden])
+	}
+	if isListed && listed.Channel != 0 && n.Channel != 0 && listed.Channel != n.Channel {
+		drift = append(drift, fmt.Sprintf("channel is %d, the policy says %d", n.Channel, listed.Channel))
+	}
+	if len(drift) > 0 {
+		add("policy-drift", strings.Join(drift, "; "))
+	}
 }
