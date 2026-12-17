@@ -1,0 +1,186 @@
+package air
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/betulaydurmuss/skylark/internal/dot11"
+	"github.com/betulaydurmuss/skylark/internal/pcap"
+	"github.com/betulaydurmuss/skylark/internal/radiotap"
+)
+
+var t0 = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+func mac(b byte) dot11.MAC { return dot11.MAC{0x00, 0x00, 0x5e, 0x00, 0x53, b} }
+
+// air feeds frames to an auditor as a radiotap capture would.
+type air struct {
+	t *testing.T
+	a *Auditor
+}
+
+func newAir(t *testing.T, mod func(*Options)) *air {
+	o := DefaultOptions()
+	if mod != nil {
+		mod(&o)
+	}
+	if err := o.Check(); err != nil {
+		t.Fatal(err)
+	}
+	return &air{t, New(o)}
+}
+
+func (x *air) send(at time.Duration, freq uint16, signal int8, frame []byte) {
+	x.t.Helper()
+	b := append(radiotap.Build(radiotap.Header{Flags: radiotap.FlagFCS, Freq: freq, Signal: signal, HasSignal: true, Rate: 2}), dot11.WithFCS(frame)...)
+	f, err := dot11.Decode(pcap.LinkRadiotap, b, len(b))
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	x.a.Add(f, t0.Add(at))
+}
+
+func beacon(bssid dot11.MAC, tsf uint64, els ...[]byte) []byte {
+	return dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, bssid, bssid, 1, dot11.BeaconBody(tsf, 100, dot11.CapESS|dot11.CapPrivacy, els...))
+}
+
+func wpa2(pmfc bool) []byte {
+	return dot11.RSNElement(dot11.NewRSN([]uint8{4}, []uint8{2}, pmfc, false))
+}
+
+// beacons sends a beacon every 102.4 ms for the given time.
+func (x *air) beacons(from, span time.Duration, freq uint16, bssid dot11.MAC, els ...[]byte) {
+	for at := from; at < from+span; at += 102400 * time.Microsecond {
+		x.send(at, freq, -50, beacon(bssid, uint64(at.Microseconds())+1_000_000, els...))
+	}
+}
+
+func codes(fs []Finding) []string {
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.Code+"@"+f.Subject)
+	}
+	return out
+}
+
+func has(t *testing.T, fs []Finding, code, subject string) Finding {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code && f.Subject == subject {
+			return f
+		}
+	}
+	t.Fatalf("no %s for %s in %v", code, subject, codes(fs))
+	return Finding{}
+}
+
+func hasNot(t *testing.T, fs []Finding, code string) {
+	t.Helper()
+	for _, f := range fs {
+		if f.Code == code {
+			t.Fatalf("unexpected %s for %s: %s", code, f.Subject, f.Detail)
+		}
+	}
+}
+
+func TestOptionsCheck(t *testing.T) {
+	if DefaultOptions().Check() != nil {
+		t.Fatal("defaults rejected")
+	}
+	for i, mod := range []func(*Options){
+		func(o *Options) { o.DeauthBurst = 1 },
+		func(o *Options) { o.AuthWindow = 0 },
+		func(o *Options) { o.BeaconFlood = 1 },
+		func(o *Options) { o.KarmaSSIDs = 1 },
+		func(o *Options) { o.CloneJumps = 0 },
+		func(o *Options) { o.BusyPercent = 101 },
+		func(o *Options) { o.MaxClients = 0 },
+	} {
+		o := DefaultOptions()
+		mod(&o)
+		if o.Check() == nil {
+			t.Errorf("%d accepted", i)
+		}
+	}
+}
+
+func TestNetworkPicture(t *testing.T) {
+	x := newAir(t, nil)
+	corp, guest := mac(1), mac(3)
+	x.beacons(0, 2*time.Second, 2412, corp, dot11.SSIDElement("Corp Wi-Fi"), dot11.RatesElement(0x82, 0x84, 12, 24), dot11.DSElement(1), dot11.CountryElement("DE"), wpa2(true), dot11.HTCapElement(), dot11.HTOpElement(1, 0))
+	x.send(0, 2437, -70, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, guest, guest, 1, dot11.BeaconBody(5, 100, dot11.CapESS, dot11.SSIDElement("Guest"), dot11.DSElement(6))))
+	sta := mac(0x20)
+	x.send(time.Second, 2412, -40, dot11.MgmtFrame(dot11.AssocReq, corp, sta, corp, 2, dot11.AssocReqBody(dot11.CapESS, 10, dot11.SSIDElement("Corp Wi-Fi"))))
+	x.send(time.Second, 2412, -50, dot11.MgmtFrame(dot11.AssocResp, sta, corp, corp, 3, dot11.AssocRespBody(dot11.CapESS, 0, 1)))
+	for i := range 5 {
+		x.send(time.Second+time.Duration(i)*time.Millisecond, 2412, -42, dot11.DataFrame(sta, corp, mac(0x99), true, uint16(i), 200))
+	}
+	x.send(time.Second, 2412, -50, dot11.DataFrame(sta, corp, mac(0x99), false, 9, 1000))
+	x.send(time.Second, 2412, -50, dot11.ACK(sta))
+
+	n, ok := x.a.Network(corp)
+	if !ok || n.SSID != "Corp Wi-Fi" || n.Channel != 1 || n.Band != "2.4" || n.Security.Label() != "WPA2-PSK" || n.Security.PMF != "capable" ||
+		n.Clients != 1 || n.Data != 6 || n.Country != "DE" || !slices.Equal(n.Standards, []string{"b", "g", "n"}) || n.Width != 20 || n.Interval != 100 {
+		t.Fatalf("%+v", n)
+	}
+	if n.Beacons != 20 || n.Signal.N != 20 || n.Signal.Avg != -50 || n.Name() != "Corp Wi-Fi" {
+		t.Fatalf("%d %+v", n.Beacons, n.Signal)
+	}
+	c, ok := x.a.Client(sta)
+	if !ok || c.BSSID != corp || !c.Associated || c.SSID != "Corp Wi-Fi" || c.Frames != 7 || c.Signal.Last != -42 || c.Random {
+		t.Fatalf("%+v", c)
+	}
+	if got := x.a.ClientsOf(corp); len(got) != 1 || len(x.a.ClientsOf(guest)) != 0 {
+		t.Fatal(got)
+	}
+	if _, ok := x.a.Client(corp); ok {
+		t.Fatal("an access point listed as a client")
+	}
+	nets := x.a.Networks()
+	if len(nets) != 2 || nets[0].BSSID != corp || nets[1].Worst != Warn {
+		t.Fatalf("%+v", nets)
+	}
+	fs := x.a.Findings()
+	has(t, fs, "open-network", guest.String())
+	hasNot(t, fs, "no-pmf")
+	s := x.a.Summary()
+	if s.Networks != 2 || s.SSIDs != 2 || s.Clients != 1 || s.Channels != 2 || s.Control != 1 || s.Data != 6 || s.Types["beacon"] != 21 || s.Warn != 1 || s.Worst != Warn {
+		t.Fatalf("%+v", s)
+	}
+	ch := x.a.Channels()
+	if len(ch) != 2 || ch[0].Number != 1 || ch[0].Networks != 1 || ch[0].Key() != "2.4:1" || ch[0].Utilization <= 0 || ch[1].Utilization != 0 {
+		t.Fatalf("%+v", ch)
+	}
+}
+
+func TestSecurityFindings(t *testing.T) {
+	x := newAir(t, nil)
+	x.beacons(0, time.Second, 2412, mac(1), dot11.SSIDElement("wep"))
+	x.send(0, 2422, -60, dot11.MgmtFrame(dot11.Beacon, dot11.Broadcast, mac(2), mac(2), 1, dot11.BeaconBody(1, 100, dot11.CapESS|dot11.CapPrivacy,
+		dot11.SSIDElement("old"), dot11.DSElement(3), dot11.WPAElement(), dot11.WPSElement(true))))
+	x.send(0, 5180, -60, beacon(mac(3), 1, dot11.SSIDElement("mixed"), dot11.RSNElement(dot11.NewRSN([]uint8{4}, []uint8{2, 8}, true, false))))
+	x.send(0, 5200, -60, beacon(mac(4), 1, dot11.HiddenSSID(6), wpa2(false)))
+	x.send(0, 5240, -60, beacon(mac(5), 1, dot11.SSIDElement("strong"), dot11.RSNElement(dot11.NewRSN([]uint8{4}, []uint8{8}, true, true)), dot11.VHTOpElement(1, 42)))
+	fs := x.a.Findings()
+	has(t, fs, "wep", mac(1).String())
+	has(t, fs, "tkip", mac(2).String())
+	has(t, fs, "wps", mac(2).String())
+	if f := has(t, fs, "channel-overlap", mac(2).String()); f.Detail != "channel 3 overlaps channels 1 and 6" {
+		t.Fatal(f.Detail)
+	}
+	has(t, fs, "wpa3-transition", mac(3).String())
+	has(t, fs, "hidden-ssid", mac(4).String())
+	has(t, fs, "no-pmf", mac(4).String())
+	for _, f := range fs {
+		if f.Subject == mac(5).String() {
+			t.Fatalf("strong network has %s", f.Code)
+		}
+	}
+	if n, _ := x.a.Network(mac(5)); n.Width != 80 || n.Band != "5" || n.Channel != 48 {
+		t.Fatalf("%+v", n)
+	}
+	if fs[0].Level != Bad || x.a.Summary().Hidden != 1 {
+		t.Fatal(codes(fs))
+	}
+}
