@@ -26,3 +26,24 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("% x", b)
 	}
 }
+
+func TestMCSAndVHT(t *testing.T) {
+	h, err := Parse(Build(Header{Freq: 5180, HasMCS: true, MCSIndex: 15, MCSWidth: 40}))
+	if err != nil || !h.HasMCS || h.MCSIndex != 15 || h.MCSWidth != 40 {
+		t.Fatal(h, err)
+	}
+	// MCS 15 is two streams of MCS 7: 2 x 65 x 2.077.
+	if r := h.RateMbps(); r < 269 || r > 271 {
+		t.Fatal(r)
+	}
+	h, err = Parse(Build(Header{Freq: 5180, HasVHT: true, VHTMCS: 9, VHTNSS: 2, VHTWidth: 80}))
+	if err != nil || h.VHTWidth != 80 || h.VHTMCS != 9 || h.VHTNSS != 2 {
+		t.Fatal(h, err)
+	}
+	if r := h.RateMbps(); r < 780 || r > 781 {
+		t.Fatal(r)
+	}
+	if (Header{}).RateMbps() != 0 {
+		t.Fatal("rate without a rate field")
+	}
+}
